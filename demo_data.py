@@ -1,4 +1,5 @@
 """Synthetic data so the app works before Meta credentials are set up."""
+import math
 import random
 from datetime import datetime, timedelta, timezone
 
@@ -146,3 +147,53 @@ def insights():
                      {"key": "Bokaro, Jharkhand", "value": 190}, {"key": "Kolkata, West Bengal", "value": 140}],
         },
     }
+
+
+# ---------- demo hashtag feeds (for the Trends tab) ----------
+# (posts per day, momentum multiplier for the last 6h, avg engagement)
+DEMO_TAG_SHAPES = {
+    "homebaker": (900, 1.6, 40), "eggless": (2600, 1.1, 55), "cakesofinstagram": (60000, 0.9, 120),
+    "dhanbadfood": (45, 2.4, 30), "jharkhandfoodie": (80, 1.0, 25), "customcakes": (3100, 0.7, 70),
+    "bakingreels": (5200, 1.9, 150), "birthdaycake": (20000, 1.0, 90), "christmascake": (7400, 3.1, 110),
+    "plumcake": (1500, 2.7, 60), "dessertlover": (12000, 0.8, 80), "sweettooth": (9000, 1.0, 60),
+}
+CO_TAGS = ["christmasbaking", "plumcake", "eggless", "homebaker", "winterdesserts", "dhanbad",
+           "cakedecorating", "reelsindia", "foodreels", "bakingfromscratch"]
+
+
+def hashtag(name):
+    """Synthetic recent (last 24h) + top posts shaped like the real API response."""
+    name = name.lower().lstrip("#")
+    rnd = random.Random("tag:" + name)
+    per_day, mom, eng = DEMO_TAG_SHAPES.get(name, (rnd.randint(20, 4000), rnd.uniform(0.6, 2.2), rnd.randint(15, 100)))
+    now = datetime.now(timezone.utc)
+    recent = []
+    # the real API returns at most ~500 newest posts → simulate just that window
+    span = min(24.0, 500 / (per_day / 24)) if per_day else 24.0
+    tau = min(3.0, span / 3)  # rising tags speed up toward "now"
+
+    def rate(age):
+        return 1 + (mom - 1) * math.exp(-age / tau)
+    peak = max(rate(0), rate(span), 1)
+    avg = sum(rate(span * i / 200) for i in range(200)) / 200
+    want = 500 if per_day >= 500 else int(per_day * avg)
+    while len(recent) < want:
+        age = rnd.random() * span
+        if rnd.random() * peak > rate(age):
+            continue
+        recent.append((age, {
+            "id": f"{name}{len(recent)}",
+            "timestamp": (now - timedelta(hours=age)).strftime("%Y-%m-%dT%H:%M:%S+0000"),
+            "like_count": int(rnd.expovariate(1 / eng)), "comments_count": rnd.randint(0, 6),
+            "media_type": rnd.choice(["VIDEO", "IMAGE", "CAROUSEL_ALBUM"]),
+            "permalink": "https://www.instagram.com/",
+            "caption": f"#{name} " + " ".join("#" + t for t in rnd.sample(CO_TAGS, 3)) +
+                       (" #christmasbaking #winterdesserts" if age < span / 3 and rnd.random() < 0.5 else ""),
+        }))
+    recent.sort(key=lambda x: x[0])
+    recent = [m for _, m in recent][:500]
+    top = [{"id": f"{name}t{i}", "timestamp": now.strftime("%Y-%m-%dT%H:%M:%S+0000"),
+            "like_count": int(eng * rnd.uniform(15, 80)), "comments_count": rnd.randint(10, 300),
+            "media_type": "VIDEO", "permalink": "https://www.instagram.com/",
+            "caption": f"Top post for #{name}"} for i in range(25)]
+    return recent, top

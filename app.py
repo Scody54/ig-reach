@@ -17,6 +17,7 @@ import analyzer  # noqa: E402
 import captions  # noqa: E402
 import demo_data  # noqa: E402
 import discovery  # noqa: E402
+import trends  # noqa: E402
 from ig_client import _POOL, GraphError, IGClient, exchange_code, login_url  # noqa: E402
 import time  # noqa: E402
 
@@ -269,6 +270,85 @@ def suggest_competitors():
     profile, media = _own()
     saved = request.get_json(silent=True) or {}
     return jsonify(_suggest(profile, media, saved.get("seeds")))
+
+
+# ---------------- Hashtag trends ----------------
+_TAGS = {}  # (ig_id, tag) -> (fetched_at, analysis)
+TAG_TTL = 1800  # 30 min
+
+
+def _clean_tags(tags):
+    out = []
+    for t in tags or []:
+        t = str(t).strip().lstrip("#").lower()
+        if t and t.replace("_", "").isalnum() and t not in out:
+            out.append(t)
+    return out[:trends.TRACK_LIMIT]
+
+
+@app.get("/api/trends/suggest")
+def trends_suggest():
+    if r := need_login():
+        return r
+    profile, media = _own()
+    own = analyzer.analyze_account(profile, media)
+    tags = ["christmascake", "plumcake", "bakingreels"] if is_demo() else []
+    tags += [t["tag"] for t in own["top_hashtags"]]
+    tags += [t.lstrip("#") for t in (session.get("last_context") or {}).get("hashtags", [])]
+    return jsonify({"tags": _clean_tags(tags)[:10]})
+
+
+@app.post("/api/trends")
+def trends_api():
+    if r := need_login():
+        return r
+    body = request.get_json(force=True) or {}
+    tags, refresh = _clean_tags(body.get("tags")), bool(body.get("refresh"))
+    if not tags:
+        return jsonify({"error": "Add at least one hashtag to track."}), 400
+    demo = is_demo()
+    ig = _ig_key()
+    c = None if demo else client()
+    used = len(tags) if demo else c.hashtag_budget(ig)
+
+    def fetch(tag):
+        hit = _TAGS.get((ig, tag))
+        if hit and not refresh and time.time() - hit[0] < TAG_TTL:
+            return tag, hit[1], None
+        try:
+            if demo:
+                recent, top = demo_data.hashtag(tag)
+            else:
+                hid = c.hashtag_id(ig, tag)
+                recent = c.hashtag_media(ig, hid, "recent_media", max_pages=10)
+                top = c.hashtag_media(ig, hid, "top_media", max_pages=1)
+            a = trends.analyze_tag(tag, recent, top)
+            _TAGS[(ig, tag)] = (time.time(), a)
+            return tag, a, None
+        except GraphError as e:
+            return tag, None, str(e)
+        except (KeyError, IndexError):
+            return tag, None, "Hashtag not found"
+
+    from ig_client import parallel
+    results = parallel(fetch, tags)
+    ok = [a for _, a, err in results if a]
+    errors = [{"tag": t, "error": err} for t, a, err in results if err]
+    needs_review = any(k in (e["error"] or "") for e in errors
+                       for k in ("Public Content", "permission", "(#10)", "(#200)", "not authorized"))
+    if not ok and needs_review:
+        return jsonify({"error_code": "needs_review",
+                        "error": "Meta hasn't enabled hashtag search for this app yet.",
+                        "detail": errors[0]["error"]}), 403
+    ok.sort(key=lambda a: -a["score"])
+    return jsonify({
+        "tags": [trends.public(a) for a in ok],
+        "related": trends.related_rising(ok, tags),
+        "errors": errors,
+        "budget": {"used": used, "limit": trends.WEEKLY_LIMIT},
+        "note": "Instagram doesn't share a hashtag's total post count. We show posts in the last 24 "
+                "hours; for busy tags the daily number is estimated from the current posting pace.",
+    })
 
 
 # ---------------- Reel review ----------------

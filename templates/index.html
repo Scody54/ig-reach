@@ -47,7 +47,7 @@ details.row[open]>summary::after{transform:rotate(90deg)}
 details.row .body{padding:0 11px 10px;font-size:13px}
 .pill{display:inline-block;padding:1px 8px;border-radius:99px;font-size:11px;font-weight:600;white-space:nowrap}
 .High,.behind,.Low-perf{background:#3a1a1c;color:var(--bad)}.Medium,.par{background:#2c2a1a;color:var(--warn)}
-.Low{background:#1a2635;color:var(--blue)}.ahead,.Top{background:#163527;color:var(--ok)}.Avg{background:#2c2a1a;color:var(--warn)}
+.Low{background:#1a2635;color:var(--blue)}.Rising{background:#163527;color:var(--ok)}.Steady{background:#1a2635;color:var(--blue)}.Cooling{background:#3a1a1c;color:var(--bad)}.Quiet{background:#22252d;color:var(--mute)}.ahead,.Top{background:#163527;color:var(--ok)}.Avg{background:#2c2a1a;color:var(--warn)}
 .chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;align-items:center}
 .chip{display:inline-flex;align-items:center;gap:6px;background:#221a24;color:#ffb3cc;border-radius:99px;padding:5px 6px 5px 10px;font-size:13px;white-space:nowrap}
 .chip button{background:#3a2430;border:0;color:#ffb3cc;width:20px;height:20px;border-radius:50%;cursor:pointer;line-height:1}
@@ -96,6 +96,7 @@ pre.cap{white-space:pre-wrap;background:var(--card2);padding:10px;border-radius:
     <button class="on" data-tab="dash"><span class="ic">📊</span>Home</button>
     <button data-tab="compare"><span class="ic">🆚</span>Compare</button>
     <button data-tab="review"><span class="ic">🎬</span>Review</button>
+    <button data-tab="trends"><span class="ic">📈</span>Trends</button>
     <button data-tab="ideas"><span class="ic">💡</span>Ideas</button>
     <button data-tab="upload"><span class="ic">⬆️</span>Post</button>
   </nav>
@@ -130,6 +131,16 @@ pre.cap{white-space:pre-wrap;background:var(--card2);padding:10px;border-radius:
   <div class="card"><div class="inline"><h2 style="margin:0">Your Reels</h2><span class="small mute">tap one to review</span></div>
     <div class="strip" id="reelStrip" style="margin-top:8px"><span class="spin"></span> <span class="small mute">Loading your Reels…</span></div></div>
   <div id="reviewBody"></div>
+</section>
+
+<section class="tab" id="tab-trends">
+  <div class="card">
+    <div class="inline" style="margin-bottom:8px"><h2 style="margin:0">Hashtag trends</h2><span id="trBudget" class="pill par" title="Instagram allows 30 different hashtags per account per 7 days"></span>
+      <button class="btn ghost sm" id="trRefresh" style="margin-left:auto">↻</button></div>
+    <div class="chips" id="trChips"></div>
+    <div class="inline" style="margin-top:8px"><input id="trAdd" placeholder="Track a hashtag, e.g. poetry"><button class="btn sm" id="trAddBtn">Track</button></div>
+  </div>
+  <div id="trBody"></div>
 </section>
 
 <section class="tab" id="tab-ideas">
@@ -192,6 +203,7 @@ function openTab(t){
   $$('.tab').forEach(x=>x.classList.toggle('on',x.id==='tab-'+t));window.scrollTo(0,0);
   if(t==='compare'&&!loaded.compare){loaded.compare=1;runCompare(savedComps())}
   if(t==='review'&&(!loaded.review||$('#reelStrip').textContent.includes('⚠️'))){loaded.review=1;loadReels()}
+  if(t==='trends'&&(!loaded.trends||$('#trBody').textContent.includes('⚠️'))){loaded.trends=1;initTrends()}
   if(t==='upload')loadQuota();
 }
 $$('nav button').forEach(b=>b.onclick=()=>openTab(b.dataset.tab));
@@ -335,6 +347,58 @@ async function reviewReel(id,el){
         box.querySelectorAll('[data-tr]').forEach(b=>b.onclick=()=>toTrial(d.captions[b.dataset.tr]));
       }catch(e){box.innerHTML='⚠️ '+esc(e.message)}};
   }catch(e){$('#reviewBody').innerHTML=`<div class="card">⚠️ ${esc(e.message)}</div>`}
+}
+
+// ---------- TRENDS ----------
+const trTags=()=>(store.get('trendTags')||'').split(',').filter(Boolean);
+function trChips(){$('#trChips').innerHTML=trTags().map(t=>`<span class="chip">#${esc(t)}<button data-tr-rm="${esc(t)}" aria-label="Stop tracking">×</button></span>`).join('')||'<span class="small mute">No tags yet</span>';
+  $$('#trChips [data-tr-rm]').forEach(b=>b.onclick=()=>{store.set('trendTags',trTags().filter(x=>x!==b.dataset.trRm).join(','));trChips();runTrends()})}
+function addTrend(t){t=t.trim().replace(/^#/,'').toLowerCase();if(!t)return;const l=trTags();
+  if(l.includes(t))return toast('Already tracking #'+esc(t));if(l.length>=25)return toast('Max 25 tracked tags — remove one first');
+  store.set('trendTags',[...l,t].join(','));trChips();toast('Tracking #'+esc(t)+' — uses 1 of your 30 weekly lookups');runTrends()}
+$('#trAddBtn')?.addEventListener('click',()=>{addTrend($('#trAdd').value);$('#trAdd').value=''});
+$('#trRefresh')?.addEventListener('click',()=>runTrends(true));
+async function initTrends(){
+  if(!trTags().length){$('#trBody').innerHTML='<div class="card"><span class="spin"></span> Picking tags to track…</div>';
+    try{const s=await api('/api/trends/suggest');store.set('trendTags',s.tags.join(','))}catch(e){}}
+  trChips();runTrends();
+}
+function trHistory(rows){ // day-over-day change, kept on this phone
+  let h={};try{h=JSON.parse(store.get('trendHist')||'{}')}catch(e){}
+  const now=Date.now(),out={};
+  rows.forEach(r=>{const list=h[r.tag]||[];const old=list.find(x=>now-x.t>18*3600e3&&now-x.t<48*3600e3);
+    if(old&&old.v)out[r.tag]=Math.round((r.est_per_day-old.v)/old.v*100);
+    if(!list.length||now-list[list.length-1].t>6*3600e3)list.push({t:now,v:r.est_per_day});h[r.tag]=list.slice(-12)});
+  store.set('trendHist',JSON.stringify(h));return out;
+}
+async function runTrends(refresh){
+  const tags=trTags();if(!tags.length){$('#trBody').innerHTML='<div class="card mute">Add a hashtag to start tracking.</div>';return}
+  $('#trBody').innerHTML='<div class="card"><span class="spin"></span> Reading the last 24h of posts for '+tags.length+' tags…</div>';
+  try{const d=await api('/api/trends',{method:'POST',body:JSON.stringify({tags,refresh:!!refresh})});
+    const dod=trHistory(d.tags);
+    $('#trBudget').textContent=d.budget.used!=null?`${d.budget.used}/${d.budget.limit} this week`:'';
+    const vol=r=>(r.estimated?'~':'')+fmtN(r.est_per_day)+'/day';
+    const change=r=>dod[r.tag]!=null?` · <span style="color:${dod[r.tag]>=0?'var(--ok)':'var(--bad)'}">${dod[r.tag]>=0?'▲':'▼'}${Math.abs(dod[r.tag])}% vs yesterday</span>`:'';
+    const row=(r,open)=>`<details class="row"${open?' open':''}><summary><span class="pill ${r.status}">${r.status}</span><b style="font-size:13px">#${esc(r.tag)}</b><span class="small mute">${vol(r)}</span></summary>
+      <div class="body"><div class="kpis" style="margin:4px 0 8px">${kpi(r.per_hour_now,'posts / hour now')}${kpi(r.momentum+'×','pace vs earlier',r.momentum>=1.2?'good':r.momentum<=0.8?'badv':'')}${kpi(r.competition,'competition')}${kpi(r.top_post_bar,'likes to reach top')}</div>
+      <div class="mute small">${r.estimated?`Very busy tag — Instagram shows only the newest ${r.window_hours}h, so the daily figure is estimated from that pace.`:`${r.posts_24h} posts in the last 24h (${r.posts_6h} in the last 6h).`}${change(r)}</div>
+      ${r.top_posts.length?`<div style="margin-top:6px"><b class="small">Top posts now</b>${r.top_posts.map(p=>`<div class="small" style="padding:3px 0;border-top:1px solid var(--line)"><a href="${p.permalink}" target="_blank">${fmtN(p.eng)} likes+comments</a> <span class="mute">${esc(p.caption).slice(0,70)}</span></div>`).join('')}</div>`:''}
+      <button class="btn ghost sm" style="margin-top:6px" data-use-tag="${esc(r.tag)}">+ Use in my next caption</button></div></details>`;
+    const rising=d.tags.filter(r=>r.status==='Rising');
+    $('#trBody').innerHTML=`
+      ${seg('tr',[['now',`Trending now (${rising.length})`],['all',`All tracked (${d.tags.length})`],['rel','Rising nearby']])}
+      <div class="pane on" data-pane="tr-now">${rising.length?rising.map((r,i)=>row(r,i===0)).join(''):`<div class="card small mute">Nothing is speeding up right now. Busiest steady tags:</div>${d.tags.slice(0,3).map(r=>row(r)).join('')}`}</div>
+      <div class="pane" data-pane="tr-all">${d.tags.map(r=>row(r)).join('')}</div>
+      <div class="pane" data-pane="tr-rel"><div class="card small mute" style="margin-bottom:6px">Tags people are using alongside yours, picking up speed. Tracking one uses 1 of your weekly lookups.</div>
+        ${d.related.map(x=>`<div class="inline" style="padding:6px 4px;border-bottom:1px solid var(--line)"><span class="pill ${x.status}">${x.status}</span><b style="font-size:13px">#${esc(x.tag)}</b><span class="small mute">${x.momentum}× · seen ${x.seen}</span><button class="btn ghost sm" style="margin-left:auto" data-track="${esc(x.tag)}">Track</button></div>`).join('')||'<div class="mute small">Not enough data yet.</div>'}</div>
+      ${d.errors.length?`<div class="small" style="color:var(--warn);margin-top:6px">Couldn't read: ${d.errors.map(e=>'#'+esc(e.tag)).join(', ')}</div>`:''}
+      <p class="small mute">${esc(d.note)}</p>`;
+    $$('#trBody [data-track]').forEach(b=>b.onclick=()=>addTrend(b.dataset.track));
+    $$('#trBody [data-use-tag]').forEach(b=>b.onclick=()=>{const cur=$('#capTags').value.split(/\s+/).filter(Boolean);const t='#'+b.dataset.useTag;
+      if(!cur.includes(t))cur.push(t);$('#capTags').value=cur.slice(-5).join(' ');toast(esc(t)+' added to your caption hashtags (Ideas tab)')});
+  }catch(e){
+    if(/hasn't enabled hashtag search/.test(e.message)){$('#trBody').innerHTML=`<div class="card"><b>Meta needs to approve hashtag search first</b><p class="small mute">Instagram only lets approved apps read hashtag feeds ("Instagram Public Content Access"). Everything else in IG Reach works without it. Your app admin can request it in the Meta developer dashboard → App Review.</p></div>`;return}
+    $('#trBody').innerHTML=`<div class="card">⚠️ ${esc(e.message)}</div>`}
 }
 
 // ---------- POST ----------

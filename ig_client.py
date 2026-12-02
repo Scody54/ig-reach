@@ -221,6 +221,37 @@ class IGClient:
         except (GraphError, KeyError, IndexError):
             return []
 
+    # ----- hashtag trends -----
+    _HASHTAG_IDS = {}  # hashtag IDs are global and never change
+
+    def hashtag_id(self, ig_id, name):
+        name = name.lower().lstrip("#").strip()
+        if name not in IGClient._HASHTAG_IDS:
+            d = self._get("ig_hashtag_search", user_id=ig_id, q=name)
+            IGClient._HASHTAG_IDS[name] = d["data"][0]["id"]
+        return IGClient._HASHTAG_IDS[name]
+
+    def hashtag_media(self, ig_id, hid, edge="recent_media", max_pages=10):
+        """Posts under a hashtag. recent_media = last 24h; top_media = most popular."""
+        fields = "id,caption,media_type,like_count,comments_count,timestamp,permalink"
+        out, params = [], {"user_id": ig_id, "fields": fields, "limit": 50}
+        for _ in range(max_pages):
+            d = self._get(f"{hid}/{edge}", **params)
+            out += d.get("data", [])
+            after = (d.get("paging") or {}).get("cursors", {}).get("after")
+            if not after or not (d.get("paging") or {}).get("next"):
+                break
+            params["after"] = after
+        return out
+
+    def hashtag_budget(self, ig_id):
+        """How many of the 30 weekly unique hashtag lookups are used."""
+        try:
+            d = self._get(f"{ig_id}/recently_searched_hashtags", limit=30)
+            return len(d.get("data", []))
+        except GraphError:
+            return None
+
     # ----- competitors -----
     def discover(self, ig_id, username, limit=25):
         username = username.strip().lstrip("@")
